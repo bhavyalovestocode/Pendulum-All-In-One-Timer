@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 
 describe('Pendulum foundation', () => {
@@ -19,6 +19,64 @@ describe('Pendulum foundation', () => {
     expect(screen.getByRole('button', { name: /pause/i })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /pause/i }))
     expect(screen.getByRole('button', { name: /begin session/i })).toBeInTheDocument()
+  })
+
+  it('opens the fullscreen timer, switches displays, and exits with Escape', () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: /enter your workspace/i }))
+    fireEvent.click(screen.getByRole('button', { name: /open fullscreen timer/i }))
+
+    const dialog = screen.getByRole('dialog', { name: /fullscreen timer/i })
+    expect(document.body).toHaveStyle({ overflow: 'hidden' })
+    expect(within(dialog).getByRole('status')).toHaveTextContent(/windowed mode/i)
+    expect(within(dialog).getByRole('button', { name: /ambient scene/i })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(dialog).getByRole('timer', { name: '25:00 remaining' })).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /flip clock/i }))
+    expect(within(dialog).getByRole('timer', { name: '25:00 remaining' })).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: /focus mode/i }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /begin session/i }))
+    expect(within(dialog).getByRole('button', { name: /pause timer/i })).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: /fullscreen timer/i })).not.toBeInTheDocument()
+    expect(document.body).not.toHaveStyle({ overflow: 'hidden' })
+    expect(screen.getByRole('button', { name: /open fullscreen timer/i })).toHaveFocus()
+  })
+
+  it('uses the existing ambient scene and sound settings in fullscreen', () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: /enter your workspace/i }))
+    fireEvent.click(screen.getByRole('button', { name: /open fullscreen timer/i }))
+    const dialog = screen.getByRole('dialog', { name: /fullscreen timer/i })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /use rainy window scene/i }))
+    expect(within(dialog).getByRole('button', { name: /use rainy window scene/i })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(dialog).getByRole('button', { name: /turn ambient sound on/i }))
+    expect(within(dialog).getByRole('button', { name: /turn ambient sound off/i })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.change(within(dialog).getByRole('slider', { name: /ambient volume/i }), { target: { value: '55' } })
+    expect(within(dialog).getByRole('slider', { name: /ambient volume/i })).toHaveValue('55')
+  })
+
+  it('keeps elapsed time when pausing and resuming the fullscreen stopwatch', () => {
+    vi.useFakeTimers()
+    try {
+      render(<App />)
+      fireEvent.click(screen.getByRole('button', { name: /enter your workspace/i }))
+      fireEvent.click(screen.getByRole('button', { name: /stopwatch/i }))
+      fireEvent.click(screen.getByRole('button', { name: /open fullscreen timer/i }))
+      const dialog = screen.getByRole('dialog', { name: /fullscreen timer/i })
+      fireEvent.click(within(dialog).getByRole('button', { name: /begin session/i }))
+
+      act(() => vi.advanceTimersByTime(2200))
+      expect(within(dialog).getByRole('timer', { name: '2 seconds elapsed' })).toBeInTheDocument()
+      fireEvent.click(within(dialog).getByRole('button', { name: /pause timer/i }))
+      fireEvent.click(within(dialog).getByRole('button', { name: /begin session/i }))
+      act(() => vi.advanceTimersByTime(1100))
+      expect(within(dialog).getByRole('timer', { name: '3 seconds elapsed' })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('adds and completes a task', () => {
