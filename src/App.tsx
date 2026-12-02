@@ -16,6 +16,8 @@ import { formatLocalDate, formatLocalTime, localDateKey } from './lib/date'
 import { AmbientAudioEngine } from './lib/ambient'
 import { addBlockedWebsite, aiAdapterStatus, defaultFocusProfiles, integrationRegistry, removeBlockedWebsite, roomDurationSeconds } from './lib/ecosystem'
 import type { FocusProfile, RoomState } from './lib/ecosystem'
+import { createLocalAccount } from './lib/local-account'
+import type { LocalAccount } from './lib/local-account'
 
 type Theme = 'dark' | 'light'
 type Mode = 'focus' | 'short' | 'long' | 'stopwatch' | 'countdown'
@@ -37,6 +39,7 @@ type PersistedState = {
   ambient: 'rain' | 'forest' | 'cafe' | 'night'; volume: number; soundOn: boolean; xp: number
   showCompleted: boolean; aiProvider: string; aiModel: string; quietHours: boolean
   focusProfiles: FocusProfile[]; activeFocusProfileId: string; room: RoomState; enabledIntegrations: string[]
+  account: LocalAccount | null
 }
 
 const durations: Record<Mode, number> = { focus: 25 * 60, short: 5 * 60, long: 15 * 60, countdown: 10 * 60, stopwatch: 0 }
@@ -60,6 +63,7 @@ const getDefaultState = (): PersistedState => ({
   sessions: [], theme: 'dark', accent: '#a66bff', mode: 'focus', remaining: durations.focus, isRunning: false, completedFocus: 0,
   ambient: 'rain', volume: 35, soundOn: false, xp: 120, showCompleted: true, aiProvider: 'Not configured', aiModel: 'Local / optional', quietHours: false,
   focusProfiles: defaultFocusProfiles, activeFocusProfileId: 'deep-work', room: { active: false, participants: [] }, enabledIntegrations: integrationRegistry.filter((item) => item.status !== 'boundary').map((item) => item.id),
+  account: null,
 })
 const getInitialState = getDefaultState
 
@@ -75,6 +79,7 @@ function App() {
   const [selectedNote, setSelectedNote] = useState<Id | null>(null)
   const [toast, setToast] = useState('')
   const importRef = useRef<HTMLInputElement>(null)
+  const accountEditedDuringHydration = useRef<LocalAccount | null | undefined>(undefined)
 
   useEffect(() => {
     let active = true
@@ -84,7 +89,11 @@ function App() {
       const recovered = timerEndsAt && result.value.isRunning && result.value.mode !== 'stopwatch'
         ? { ...result.value, remaining: Math.max(0, Math.ceil((timerEndsAt - Date.now()) / 1000)), isRunning: timerEndsAt > Date.now() }
         : result.value
-      setState({ ...getDefaultState(), ...recovered })
+      setState({
+        ...getDefaultState(),
+        ...recovered,
+        ...(accountEditedDuringHydration.current !== undefined ? { account: accountEditedDuringHydration.current } : {}),
+      })
       setStorageBackend(result.backend)
       setHydrated(true)
     })
@@ -119,7 +128,10 @@ function App() {
   const focusMinutes = Math.round(state.sessions.reduce((sum, session) => sum + session.duration, 0) / 60)
   const currentNote = state.notes.find((note) => note.id === selectedNote) ?? state.notes[0]
 
-  const update = (patch: Partial<PersistedState>) => setState((current) => ({ ...current, ...patch }))
+  const update = (patch: Partial<PersistedState>) => {
+    if (!hydrated && Object.hasOwn(patch, 'account')) accountEditedDuringHydration.current = patch.account ?? null
+    setState((current) => ({ ...current, ...patch }))
+  }
   const addToast = (message: string) => setToast(message)
   const startTimer = () => {
     const seconds = state.mode === 'stopwatch' ? 0 : state.remaining || durations[state.mode]
@@ -187,7 +199,7 @@ function App() {
         <div className="nav-scroll">{nav.map(({ id, label, icon: Icon }) => <button key={id} className={`side-link ${view === id ? 'active' : ''}`} onClick={() => setView(id)} aria-current={view === id ? 'page' : undefined}><Icon size={16} aria-hidden="true" /> {label}{id === 'tasks' && <span aria-label={`${activeTasks.length} open tasks`}>{activeTasks.length}</span>}</button>)}</div>
         <div className="sidebar-spacer" />
         <button className="side-link" onClick={() => update({ theme: state.theme === 'dark' ? 'light' : 'dark' })}>{state.theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />} {state.theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
-        <button className="profile"><span>PC</span><div><strong>Personal space</strong><small>Local workspace · {state.xp} XP</small></div></button>
+        <button className="profile" onClick={() => setView('settings')} aria-label="Open local profile"><span>{state.account?.initials ?? 'PC'}</span><div><strong>{state.account?.displayName ?? 'Personal space'}</strong><small>{state.account ? 'Local profile' : 'Create local profile'} · {state.xp} XP</small></div></button>
       </aside>
       <main className="workspace" id="main-content">
         <header className="workspace-header"><div><span className="crumb">{formatLocalDate(renderDate, { weekday: 'long', month: 'long', day: 'numeric' })}</span><h2>{headings[view]}</h2></div><div className="header-actions"><div className="global-search"><Search size={14} aria-hidden="true" /><input aria-label="Search your workspace" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search your workspace" /></div><button className="icon-button" onClick={() => setShowLanding(true)} aria-label="Back to landing"><X size={18} aria-hidden="true" /></button></div></header>
@@ -275,6 +287,40 @@ function Ecosystem({ state, update }: { state: PersistedState; update: (patch: P
   const toggleIntegration = (id: string) => update({ enabledIntegrations: state.enabledIntegrations.includes(id) ? state.enabledIntegrations.filter((item) => item !== id) : [...state.enabledIntegrations, id] })
   return <section className="ecosystem-grid"><div className="panel module-card"><span className="overline">Local body-doubling room</span><h3>{state.room.active ? 'Room in progress' : 'Work beside others, optionally.'}</h3><p className="muted-copy">Presence is simulated locally. No account, remote participant, or network room is created.</p><div className="room-presence"><div className="presence-avatar">PC</div><div><strong>{state.room.active ? `${Math.floor(roomDurationSeconds(state.room, now) / 60)} min session` : 'Personal space'}</strong><small>{state.room.participants.length} participant{state.room.participants.length === 1 ? '' : 's'} · local only</small></div><span className="live-dot">● {state.room.active ? 'Active' : 'Ready'}</span></div><div className="session-history">{state.room.participants.map((participant) => <div key={participant.id}><span>{participant.kind === 'simulated' ? 'Simulated' : 'Owner'}</span><strong>{participant.name}</strong><em>present</em></div>)}</div><button className="secondary-button" onClick={toggleRoom}><Users size={15} /> {state.room.active ? 'Leave room' : 'Join local room'}</button></div><div className="panel module-card"><span className="overline">Distraction management</span><h3>Choose a focus profile.</h3><select value={profile.id} onChange={(event) => update({ activeFocusProfileId: event.target.value })}>{state.focusProfiles.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select><p className="muted-copy">{profile.description} Browser and operating-system blocking still require explicit extensions or desktop permissions.</p><div className="quick-add"><input aria-label="Blocked website" value={websiteDraft} onChange={(event) => setWebsiteDraft(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && addWebsite()} placeholder="Add website, e.g. example.com" /><button onClick={addWebsite} aria-label="Add blocked website"><Plus size={15} /></button></div><div className="blocked-list">{profile.blockedWebsites.map((website) => <button key={website} onClick={() => update({ focusProfiles: state.focusProfiles.map((item) => item.id === profile.id ? removeBlockedWebsite(item, website) : item) })}>{website} <X size={12} /></button>)}</div></div><div className="panel module-card"><span className="overline">Typed plugin architecture</span><h3>Extend without losing control.</h3>{integrationRegistry.map((integration) => <div className="plugin-row" key={integration.id}><Sparkles size={16} /><span><strong>{integration.name}</strong><small>{integration.description}</small></span><button className={`toggle ${state.enabledIntegrations.includes(integration.id) ? 'on' : ''}`} onClick={() => integration.status !== 'boundary' && toggleIntegration(integration.id)} disabled={integration.status === 'boundary'}>{integration.status === 'boundary' ? 'Boundary' : state.enabledIntegrations.includes(integration.id) ? 'On' : 'Off'}</button></div>)}</div><div className="panel module-card"><span className="overline">Integration boundaries</span><h3>{localSyncAdapter.status === 'offline' ? 'Offline mode' : 'Local-first mode'}</h3><p className="muted-copy">OAuth, cloud sync, remote AI, native OS blocking, and licensed music remain explicit adapter boundaries. Nothing here claims a real external connection.</p><div className="achievement"><CloudRain size={17} /><span>Sync adapter</span><strong>{localSyncAdapter.status}</strong></div></div></section>
 }
-function Settings({ state, update, exportData, importData, storageBackend, resetData }: { state: PersistedState; update: (patch: Partial<PersistedState>) => void; exportData: () => void; importData: () => void; storageBackend: string; resetData: () => void }) { const notificationStatus = getNotificationStatus(); return <section className="settings-view"><div className="panel settings-card"><span className="overline">Appearance</span><h3>Make the workspace yours.</h3><div className="settings-row"><span>Accent colour</span><div className="swatches">{['#a66bff', '#ff7d9d', '#4cc9a5', '#55a8ff', '#ff9e67'].map((color) => <button className={state.accent === color ? 'selected' : ''} key={color} style={{ background: color }} onClick={() => update({ accent: color })} aria-label={`Use ${color}`} />)}</div></div><div className="settings-row"><span>Quiet hours</span><button className={`toggle ${state.quietHours ? 'on' : ''}`} onClick={() => update({ quietHours: !state.quietHours })}>{state.quietHours ? 'On' : 'Off'}</button></div></div><div className="panel settings-card"><span className="overline">Data & privacy</span><h3>Your data belongs to you.</h3><p className="muted-copy">Pendulum is local-first. Export a complete JSON backup or restore one on another device.</p><div className="settings-actions"><button className="secondary-button" onClick={exportData}><Download size={15} /> Export all data</button><button className="secondary-button" onClick={importData}><Upload size={15} /> Restore backup</button><button className="secondary-button" onClick={resetData}><RotateCcw size={15} /> Reset local data</button></div><div className="settings-row"><span>Storage backend</span><strong>{storageBackend}</strong></div><div className="settings-row"><span>Sync status</span><strong>{localSyncAdapter.status === 'offline' ? 'Offline' : 'Local only · not configured'}</strong></div></div><div className="panel settings-card"><span className="overline">Notifications</span><h3>Gentle reminders, by choice.</h3><p className="muted-copy">Timer completion notifications are optional and never request permission automatically.</p><div className="settings-row"><span>Browser permission</span><div className="settings-actions"><strong>{notificationStatus}</strong>{notificationStatus === 'default' && <button className="secondary-button" onClick={() => void requestNotificationPermission()}><Bell size={14} /> Allow</button>}</div></div></div><div className="panel settings-card"><span className="overline">Wellbeing</span><h3>Progress without pressure.</h3><p className="muted-copy">Gamification is optional and intentionally gentle. You have {state.xp} XP and no streak penalties.</p><div className="achievement"><Trophy size={17} /><span>Focus foundation</span><strong>{state.completedFocus >= 1 ? 'Unlocked' : 'In progress'}</strong></div></div></section> }
+function Settings({ state, update, exportData, importData, storageBackend, resetData }: { state: PersistedState; update: (patch: Partial<PersistedState>) => void; exportData: () => void; importData: () => void; storageBackend: string; resetData: () => void }) {
+  const notificationStatus = getNotificationStatus()
+  return <section className="settings-view">
+    <LocalAccountSettings key={state.account?.id ?? 'new-profile'} account={state.account} update={update} />
+    <div className="panel settings-card"><span className="overline">Appearance</span><h3>Make the workspace yours.</h3><div className="settings-row"><span>Accent colour</span><div className="swatches">{['#a66bff', '#ff7d9d', '#4cc9a5', '#55a8ff', '#ff9e67'].map((color) => <button className={state.accent === color ? 'selected' : ''} key={color} style={{ background: color }} onClick={() => update({ accent: color })} aria-label={`Use ${color}`} />)}</div></div><div className="settings-row"><span>Quiet hours</span><button className={`toggle ${state.quietHours ? 'on' : ''}`} onClick={() => update({ quietHours: !state.quietHours })}>{state.quietHours ? 'On' : 'Off'}</button></div></div>
+    <div className="panel settings-card"><span className="overline">Data & privacy</span><h3>Your data belongs to you.</h3><p className="muted-copy">Pendulum is local-first. Export a complete JSON backup or restore one on another device.</p><div className="settings-actions"><button className="secondary-button" onClick={exportData}><Download size={15} /> Export all data</button><button className="secondary-button" onClick={importData}><Upload size={15} /> Restore backup</button><button className="secondary-button" onClick={resetData}><RotateCcw size={15} /> Reset local data</button></div><div className="settings-row"><span>Storage backend</span><strong>{storageBackend}</strong></div><div className="settings-row"><span>Sync status</span><strong>{localSyncAdapter.status === 'offline' ? 'Offline' : 'Local only · not configured'}</strong></div></div>
+    <div className="panel settings-card"><span className="overline">Notifications</span><h3>Gentle reminders, by choice.</h3><p className="muted-copy">Timer completion notifications are optional and never request permission automatically.</p><div className="settings-row"><span>Browser permission</span><div className="settings-actions"><strong>{notificationStatus}</strong>{notificationStatus === 'default' && <button className="secondary-button" onClick={() => void requestNotificationPermission()}><Bell size={14} /> Allow</button>}</div></div></div>
+    <div className="panel settings-card"><span className="overline">Wellbeing</span><h3>Progress without pressure.</h3><p className="muted-copy">Gamification is optional and intentionally gentle. You have {state.xp} XP and no streak penalties.</p><div className="achievement"><Trophy size={17} /><span>Focus foundation</span><strong>{state.completedFocus >= 1 ? 'Unlocked' : 'In progress'}</strong></div></div>
+  </section>
+}
+
+function LocalAccountSettings({ account, update }: { account: LocalAccount | null; update: (patch: Partial<PersistedState>) => void }) {
+  const [displayName, setDisplayName] = useState(account?.displayName ?? '')
+  const [email, setEmail] = useState(account?.email ?? '')
+  const [accountError, setAccountError] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const saveAccount = () => {
+    const savedAccount = createLocalAccount(account?.id ?? crypto.randomUUID(), displayName, email, account?.createdAt)
+    if (!savedAccount) { setAccountError('Enter a name of 2–48 characters and, if provided, a valid email address.'); return }
+    update({ account: savedAccount }); setDisplayName(savedAccount.displayName); setEmail(savedAccount.email); setAccountError('')
+  }
+  const deleteAccount = () => { update({ account: null }); setConfirmDelete(false) }
+  return <>
+    <div className="panel settings-card">
+      <span className="overline">Local account</span><h3>{account ? `Welcome, ${account.displayName}.` : 'Create your Pendulum profile.'}</h3>
+      <p className="muted-copy">This profile is saved only in this browser and included in your local backup. It is not a sign-in account: there is no password, server, recovery, or multi-device sync.</p>
+      <label className="field-label" htmlFor="account-display-name">Display name</label><input id="account-display-name" className="settings-input" autoComplete="name" maxLength={48} value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Your name" />
+      <label className="field-label" htmlFor="account-email">Email label <span>(optional; not verified or transmitted)</span></label><input id="account-email" className="settings-input" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
+      {accountError && <p className="form-error" role="alert">{accountError}</p>}
+      <div className="settings-actions"><button className="secondary-button" onClick={saveAccount}>{account ? 'Save profile' : 'Create local profile'}</button>{account && !confirmDelete && <button className="secondary-button" onClick={() => setConfirmDelete(true)}>Delete local profile</button>}{confirmDelete && <><span role="alert">Delete this profile from this browser?</span><button className="secondary-button" onClick={deleteAccount}>Confirm delete</button><button className="text-button" onClick={() => setConfirmDelete(false)}>Cancel</button></>}</div>
+      {account && <div className="settings-row"><span>Profile created</span><strong>{formatLocalDate(new Date(account.createdAt))} · {account.initials}</strong></div>}
+      <div className="achievement"><Users size={17} /><span>Authentication</span><strong>Local profile only</strong></div>
+    </div>
+  </>
+}
 
 export default App

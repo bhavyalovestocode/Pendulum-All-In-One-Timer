@@ -12,8 +12,18 @@ type PersistedState = {
   remaining: number
   isRunning: boolean
   completedFocus: number
+  account: {
+    id: string
+    displayName: string
+    email: string
+    initials: string
+    createdAt: string
+    onboardingCompleted: boolean
+  } | null
 }
 ```
+
+`account` is an optional browser-local profile only. The optional email is an unverified label and is never transmitted. It is not an authentication credential, server account, recovery mechanism, or cross-device identity.
 
 The schema is deliberately small and versioned by the storage key. A future migration layer can upgrade this document to IndexedDB or a relational SQLite model without requiring view components to know the storage implementation.
 

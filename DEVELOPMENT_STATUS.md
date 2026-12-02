@@ -62,14 +62,16 @@
 - Local body-doubling room state with join/leave, simulated participant presence, elapsed duration, and persistence.
 - Typed integration registry with local enable/disable settings and explicit adapter status labels.
 - AI provider status now distinguishes the deterministic local fallback from unimplemented remote adapters.
+- Optional local profile creation/edit/delete with validated display name, unverified email label, generated initials, and backup persistence.
 
 ## Known limitations
 
-- Browser notifications, native desktop packaging, cloud synchronization, conflict resolution, encrypted accounts, and OAuth provider integrations still require backend/desktop adapters.
+- Browser notifications, native desktop packaging, cloud synchronization, conflict resolution, authenticated accounts, password recovery, and OAuth provider integrations still require backend/desktop adapters.
+- The Settings profile is local-only identity metadata, not authentication; it has no password, verification, recovery, or multi-device sync.
 - Ambient audio is generated locally by Web Audio API; it is not a music service and does not provide licensed tracks.
 - Collaboration, OAuth, cloud sync, remote AI, native OS blocking, and browser extension permissions remain boundaries and are not represented as connected.
 - Charts use the measured session history where labeled; the compact overview pulse bars remain decorative context.
 
 ## Next milestone
 
-Production hardening remains: broaden end-to-end workflow coverage, remove render-time Date purity warnings, add PWA/offline installation polish, and document adapter contracts for real cloud, desktop, and collaboration providers.
+Real authenticated accounts and external providers require separately deployed backend, security, and account-recovery infrastructure.
