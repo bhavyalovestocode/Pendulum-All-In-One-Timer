@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 
@@ -19,6 +19,43 @@ describe('Pendulum foundation', () => {
     expect(screen.getByRole('button', { name: /pause/i })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /pause/i }))
     expect(screen.getByRole('button', { name: /begin session/i })).toBeInTheDocument()
+  })
+
+  it('edits timer duration and shares it with fullscreen, reset, and local persistence', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: /enter your workspace/i }))
+
+    const duration = await screen.findByRole('spinbutton', { name: /focus duration in minutes/i })
+    fireEvent.change(duration, { target: { value: '40' } })
+    expect(duration).toHaveValue(40)
+    expect(screen.getByText('40:00')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem('pendulum-state-v2') ?? '{}').timerDurations.focus).toBe(40 * 60)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /open fullscreen timer/i }))
+    const dialog = screen.getByRole('dialog', { name: /fullscreen timer/i })
+    expect(within(dialog).getByRole('spinbutton', { name: /focus duration in minutes/i })).toHaveValue(40)
+    expect(within(dialog).getByRole('timer', { name: '40:00 remaining' })).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: /reset timer/i }))
+    expect(within(dialog).getByRole('timer', { name: '40:00 remaining' })).toBeInTheDocument()
+  })
+
+  it('restores custom timer durations from a JSON backup', async () => {
+    const { container } = render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: /enter your workspace/i }))
+    fireEvent.click(screen.getByRole('button', { name: /settings/i }))
+
+    const backup = new File([JSON.stringify({ timerDurations: { focus: 50 * 60, short: 8 * 60 } })], 'backup.json', { type: 'application/json' })
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(fileInput).not.toBeNull()
+    fireEvent.change(fileInput!, { target: { files: [backup] } })
+    expect(await screen.findByText('Backup restored')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /overview/i }))
+    expect(screen.getByRole('spinbutton', { name: /focus duration in minutes/i })).toHaveValue(50)
+    fireEvent.click(screen.getByRole('button', { name: /short break/i }))
+    expect(screen.getByRole('spinbutton', { name: /short break duration in minutes/i })).toHaveValue(8)
   })
 
   it('opens the fullscreen timer, switches displays, and exits with Escape', () => {

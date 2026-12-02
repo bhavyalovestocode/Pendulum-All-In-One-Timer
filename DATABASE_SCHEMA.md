@@ -8,10 +8,16 @@ type PersistedState = {
   projects: { id: string; name: string; color: string }[]
   theme: 'dark' | 'light'
   accent: string
-  mode: 'focus' | 'short' | 'long'
+  mode: 'focus' | 'short' | 'long' | 'countdown' | 'stopwatch'
   remaining: number
   isRunning: boolean
   completedFocus: number
+  timerDurations: {
+    focus: number
+    short: number
+    long: number
+    countdown: number
+  }
   account: {
     id: string
     displayName: string
@@ -22,6 +28,8 @@ type PersistedState = {
   } | null
 }
 ```
+
+`timerDurations` stores each timed mode's duration in seconds. The editor accepts whole minutes from 1 through 180. Older persisted documents and backups without this field use the built-in defaults (25/5/15/10 minutes); invalid restored duration values are replaced with those defaults.
 
 `account` is an optional browser-local profile only. The optional email is an unverified label and is never transmitted. It is not an authentication credential, server account, recovery mechanism, or cross-device identity.
 

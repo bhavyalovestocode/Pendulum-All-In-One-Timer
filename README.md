@@ -7,6 +7,7 @@ Pendulum is a free, local-first productivity workspace for focused work, thought
 - Animated landing page and responsive application shell.
 - Absolute-time focus timer with focus, break, countdown, and stopwatch modes.
 - Fullscreen ambient, flip-clock, and distraction-minimal focus displays with Escape exit, browser fullscreen fallback, and local soundscape controls.
+- Editable 1–180 minute durations for focus, short break, long break, and countdown timers, shared by regular and fullscreen controls and included in local persistence and JSON backups.
 - Persistent tasks with priorities, project association, search, completion, and task-time estimates.
 - Planner, two-week calendar, goals, habits, and measured focus analytics.
 - Notes with autosaved editing, pinning, search, and word counts.
