@@ -18,6 +18,8 @@ import { addBlockedWebsite, aiAdapterStatus, defaultFocusProfiles, integrationRe
 import type { FocusProfile, RoomState } from './lib/ecosystem'
 import { createLocalAccount } from './lib/local-account'
 import type { LocalAccount } from './lib/local-account'
+import { DEFAULT_TIMER_DURATIONS, durationMinutesToSeconds, normalizeTimerDurations } from './lib/timer'
+import type { TimedMode, TimerDurations } from './lib/timer'
 
 type Theme = 'dark' | 'light'
 type Mode = 'focus' | 'short' | 'long' | 'stopwatch' | 'countdown'
@@ -41,9 +43,10 @@ type PersistedState = {
   showCompleted: boolean; aiProvider: string; aiModel: string; quietHours: boolean
   focusProfiles: FocusProfile[]; activeFocusProfileId: string; room: RoomState; enabledIntegrations: string[]
   account: LocalAccount | null
+  timerDurations: TimerDurations
 }
 
-const durations: Record<Mode, number> = { focus: 25 * 60, short: 5 * 60, long: 15 * 60, countdown: 10 * 60, stopwatch: 0 }
+const durationFor = (state: PersistedState, mode: Mode) => mode === 'stopwatch' ? 0 : state.timerDurations[mode]
 const ambientPresets = [
   { id: 'rain', label: 'Rainy window', color: '#4d79a5', icon: CloudRain },
   { id: 'forest', label: 'Deep forest', color: '#3e806d', icon: Sparkles },
@@ -67,10 +70,11 @@ const getDefaultState = (): PersistedState => ({
   goals: [{ id: 'g1', title: 'Build a sustainable focus practice', target: 20, current: 7, unit: 'sessions', due: '2026-12-01' }],
   notes: [{ id: 'n1', title: 'Welcome to Pendulum', body: 'Use this space for ideas, meeting notes, and daily reflection.', tags: ['getting-started'], pinned: true, updatedAt: new Date().toISOString() }],
   studyCards: [{ id: 'c1', front: 'What makes a habit sustainable?', back: 'A clear cue, a small action, and a meaningful reward.', due: today(), reviews: 0 }],
-  sessions: [], theme: 'dark', accent: '#a66bff', mode: 'focus', remaining: durations.focus, isRunning: false, completedFocus: 0,
+  sessions: [], theme: 'dark', accent: '#a66bff', mode: 'focus', remaining: DEFAULT_TIMER_DURATIONS.focus, isRunning: false, completedFocus: 0,
   ambient: 'rain', volume: 35, soundOn: false, xp: 120, showCompleted: true, aiProvider: 'Not configured', aiModel: 'Local / optional', quietHours: false,
   focusProfiles: defaultFocusProfiles, activeFocusProfileId: 'deep-work', room: { active: false, participants: [] }, enabledIntegrations: integrationRegistry.filter((item) => item.status !== 'boundary').map((item) => item.id),
   account: null,
+  timerDurations: DEFAULT_TIMER_DURATIONS,
 })
 const getInitialState = getDefaultState
 
@@ -105,6 +109,7 @@ function App() {
       setState({
         ...getDefaultState(),
         ...recovered,
+        timerDurations: normalizeTimerDurations(recovered.timerDurations),
         ...(accountEditedDuringHydration.current !== undefined ? { account: accountEditedDuringHydration.current } : {}),
       })
       setStorageBackend(result.backend)
@@ -122,11 +127,12 @@ function App() {
         const now = Date.now()
         const remaining = current.mode === 'stopwatch' ? Math.max(0, Math.floor((now - (current.timerEndsAt ?? now)) / 1000)) : Math.ceil(((current.timerEndsAt ?? now) - now) / 1000)
         if (current.mode !== 'stopwatch' && remaining <= 0) {
-          const startedAt = new Date((current.timerEndsAt ?? now) - durations[current.mode] * 1000).toISOString()
+          const duration = durationFor(current, current.mode)
+          const startedAt = new Date((current.timerEndsAt ?? now) - duration * 1000).toISOString()
           const endedAt = new Date().toISOString()
-          const finished: Session = { id: uid(), startedAt, endedAt, duration: durations[current.mode], mode: current.mode, completed: true }
+          const finished: Session = { id: uid(), startedAt, endedAt, duration, mode: current.mode, completed: true }
           notify('Pendulum session complete', { body: current.mode === 'focus' ? 'Take a thoughtful break.' : 'Ready when you are.' })
-          return { ...current, remaining: durations[current.mode], timerEndsAt: undefined, isRunning: false, completedFocus: current.mode === 'focus' ? current.completedFocus + 1 : current.completedFocus, xp: current.xp + (current.mode === 'focus' ? 25 : 5), sessions: [...current.sessions, finished] }
+          return { ...current, remaining: duration, timerEndsAt: undefined, isRunning: false, completedFocus: current.mode === 'focus' ? current.completedFocus + 1 : current.completedFocus, xp: current.xp + (current.mode === 'focus' ? 25 : 5), sessions: [...current.sessions, finished] }
         }
         return { ...current, remaining }
       })
@@ -175,7 +181,8 @@ function App() {
 
   const activeTasks = state.tasks.filter((task) => !task.done)
   const completedTasks = state.tasks.filter((task) => task.done)
-  const progress = state.mode === 'stopwatch' ? 0 : Math.round(((durations[state.mode] - state.remaining) / durations[state.mode]) * 100)
+  const activeDuration = durationFor(state, state.mode)
+  const progress = state.mode === 'stopwatch' ? 0 : Math.round(((activeDuration - state.remaining) / activeDuration) * 100)
   const focusMinutes = Math.round(state.sessions.reduce((sum, session) => sum + session.duration, 0) / 60)
   const currentNote = state.notes.find((note) => note.id === selectedNote) ?? state.notes[0]
 
@@ -185,7 +192,7 @@ function App() {
   }
   const addToast = (message: string) => setToast(message)
   const startTimer = () => {
-    const seconds = state.mode === 'stopwatch' ? 0 : state.remaining || durations[state.mode]
+    const seconds = state.mode === 'stopwatch' ? 0 : state.remaining || durationFor(state, state.mode)
     const timerEndsAt = state.mode === 'stopwatch' ? Date.now() - state.remaining * 1000 : Date.now() + seconds * 1000
     update({ isRunning: true, timerEndsAt })
   }
@@ -193,8 +200,17 @@ function App() {
     const remaining = state.mode === 'stopwatch' ? state.remaining : Math.max(0, Math.ceil(((state.timerEndsAt ?? Date.now()) - Date.now()) / 1000))
     update({ isRunning: false, timerEndsAt: undefined, remaining })
   }
-  const resetTimer = () => update({ isRunning: false, timerEndsAt: undefined, remaining: durations[state.mode] })
-  const setMode = (mode: Mode) => update({ mode, isRunning: false, timerEndsAt: undefined, remaining: durations[mode] })
+  const resetTimer = () => update({ isRunning: false, timerEndsAt: undefined, remaining: durationFor(state, state.mode) })
+  const setMode = (mode: Mode) => update({ mode, isRunning: false, timerEndsAt: undefined, remaining: durationFor(state, mode) })
+  const setTimerDuration = (mode: Mode, minutes: number) => {
+    if (mode === 'stopwatch') return
+    const seconds = durationMinutesToSeconds(minutes)
+    if (seconds === undefined || state.isRunning) return
+    update({
+      timerDurations: { ...state.timerDurations, [mode]: seconds },
+      ...(state.mode === mode ? { remaining: seconds, timerEndsAt: undefined } : {}),
+    })
+  }
   const openFullscreen = (mode: FullscreenMode) => {
     setFullscreenMode(mode)
     setFullscreenFallback(false)
@@ -250,7 +266,13 @@ function App() {
   }
   const importData = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]; if (!file) return
-    const reader = new FileReader(); reader.onload = () => { try { update(JSON.parse(String(reader.result))); addToast('Backup restored') } catch { addToast('That backup file could not be read') } }; reader.readAsText(file)
+    const reader = new FileReader(); reader.onload = () => { try {
+      const imported: unknown = JSON.parse(String(reader.result))
+      if (!imported || typeof imported !== 'object' || Array.isArray(imported)) throw new Error('Invalid backup')
+      const backup = imported as Partial<PersistedState>
+      update({ ...backup, timerDurations: normalizeTimerDurations(backup.timerDurations) })
+      addToast('Backup restored')
+    } catch { addToast('That backup file could not be read') } }; reader.readAsText(file)
   }
 
   if (showLanding) return <Landing state={state} progress={progress} formatTime={formatTime} enter={() => setShowLanding(false)} />
@@ -276,7 +298,7 @@ function App() {
       </aside>
       <main className="workspace" id="main-content">
         <header className="workspace-header"><div><span className="crumb">{formatLocalDate(renderDate, { weekday: 'long', month: 'long', day: 'numeric' })}</span><h2>{headings[view]}</h2></div><div className="header-actions"><div className="global-search"><Search size={14} aria-hidden="true" /><input aria-label="Search your workspace" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search your workspace" /></div><button className="icon-button" onClick={() => setShowLanding(true)} aria-label="Back to landing"><X size={18} aria-hidden="true" /></button></div></header>
-        {view === 'home' && <Overview state={state} activeTasks={activeTasks} focusMinutes={focusMinutes} progress={progress} formatTime={formatTime} setView={setView} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} setMode={setMode} openFullscreen={openFullscreen} fullscreenTriggerRef={fullscreenTriggerRef} addTask={addTask} draft={draft} setDraft={setDraft} toggleTask={toggleTask} removeTask={removeTask} />}
+        {view === 'home' && <Overview state={state} activeTasks={activeTasks} focusMinutes={focusMinutes} progress={progress} formatTime={formatTime} setView={setView} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} setMode={setMode} setTimerDuration={setTimerDuration} openFullscreen={openFullscreen} fullscreenTriggerRef={fullscreenTriggerRef} addTask={addTask} draft={draft} setDraft={setDraft} toggleTask={toggleTask} removeTask={removeTask} />}
         {view === 'tasks' && <Tasks state={state} draft={draft} setDraft={setDraft} addTask={addTask} toggleTask={toggleTask} removeTask={removeTask} query={query} />}
         {view === 'planner' && <Planner state={state} draft={draft} setDraft={setDraft} addTask={addTask} addEvent={addEvent} />}
         {view === 'calendar' && <Calendar state={state} startDate={renderDate} />}
@@ -303,6 +325,7 @@ function App() {
         startTimer={startTimer}
         pauseTimer={pauseTimer}
         resetTimer={resetTimer}
+        setTimerDuration={setTimerDuration}
         closeFullscreen={closeFullscreen}
         exitRef={fullscreenExitRef}
       />}
@@ -316,15 +339,47 @@ function Landing({ state, progress, formatTime, enter }: { state: PersistedState
   return <main className="landing"><div className="orb orb-one" /><div className="orb orb-two" /><nav className="landing-nav"><div className="brand"><span className="brand-mark">◒</span> pendulum</div><div className="nav-links"><a href="#philosophy">Why Pendulum</a><a href="#features">Features</a><button className="ghost-button" onClick={enter}>Open workspace <ChevronRight size={16} /></button></div></nav><section className="hero"><div className="hero-copy"><motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="eyebrow"><Sparkles size={14} /> A calmer way to get things done</motion.div><motion.h1 initial={{ opacity: 0, y: 28 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: .08 }}>Make time<br /><em>meaningful.</em></motion.h1><motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: .18 }}>Focus, planning, learning, and reflection in one beautifully quiet workspace. Free forever, local-first, and made for your best hours.</motion.p><div className="hero-actions"><button className="primary-button" onClick={enter}>Enter your workspace <ChevronRight size={17} /></button><span className="microcopy">No account required · Your data stays yours</span></div></div><motion.div className="hero-card-wrap" initial={{ opacity: 0, scale: .92, rotate: 2 }} animate={{ opacity: 1, scale: 1, rotate: 0 }} transition={{ delay: .2, duration: .8 }}><div className="hero-card-glow" /><div className="hero-card"><div className="mini-top"><span>Today · local workspace</span><span className="live-dot">● Ready</span></div><div className="mini-time">{formatTime(state.remaining)}</div><div className="mini-task"><span className="mini-check"><Check size={12} /></span><span>Make space for the important</span><span>↗</span></div><div className="mini-progress"><span style={{ width: `${Math.max(progress, 8)}%` }} /></div><div className="mini-bottom"><span>Focus session</span><button onClick={enter}><Play size={13} fill="currentColor" /> Start</button></div></div></motion.div></section><section className="signal-row" id="philosophy"><span>FOCUS</span><span>PLAN</span><span>ORGANISE</span><span>LEARN</span><span>IMPROVE</span></section><section className="feature-strip" id="features"><div><Clock3 size={20} /><strong>One gentle rhythm</strong><p>A reliable timer, planning surface, and reflection loop.</p></div><div><BookOpen size={20} /><strong>More than a timer</strong><p>Habits, notes, goals, study cards, and real progress signals.</p></div><div><Zap size={20} /><strong>Private by default</strong><p>Your workspace starts offline and stays yours until you choose otherwise.</p></div></section><footer className="landing-footer"><span>pendulum / all in one timer</span><span>Built for attention, not addiction.</span></footer></main>
 }
 
-function Overview({ state, activeTasks, focusMinutes, progress, formatTime, setView, startTimer, pauseTimer, resetTimer, setMode, openFullscreen, fullscreenTriggerRef, addTask, draft, setDraft, toggleTask, removeTask }: { state: PersistedState; activeTasks: Task[]; focusMinutes: number; progress: number; formatTime: (n: number) => string; setView: (view: View) => void; startTimer: () => void; pauseTimer: () => void; resetTimer: () => void; setMode: (mode: Mode) => void; openFullscreen: (mode: FullscreenMode) => void; fullscreenTriggerRef: React.RefObject<HTMLButtonElement | null>; addTask: () => void; draft: string; setDraft: (value: string) => void; toggleTask: (id: Id) => void; removeTask: (id: Id) => void }) {
-  return <section className="overview-grid"><div className="timer-panel panel"><div className="panel-heading"><div><span className="overline">Current intention</span><h3>{state.mode === 'focus' ? 'Deep work' : state.mode}</h3></div><span className="session-state">{state.isRunning ? 'In progress' : 'Ready when you are'}</span></div><div className="timer-orbit" aria-live="polite" aria-label={`${formatTime(state.remaining)} remaining`}><div className="orbit-ring" style={{ '--progress': `${progress * 3.6}deg` } as React.CSSProperties}><div className="timer-inner"><span>{state.mode === 'focus' ? 'Focus' : state.mode}</span><strong>{formatTime(state.remaining)}</strong><small>{progress > 0 ? `${progress}% complete` : 'A fresh start'}</small></div></div></div><div className="mode-tabs">{(['focus', 'short', 'long', 'stopwatch', 'countdown'] as Mode[]).map((mode) => <button key={mode} className={state.mode === mode ? 'selected' : ''} onClick={() => setMode(mode)} aria-pressed={state.mode === mode}>{mode === 'stopwatch' ? 'Stopwatch' : mode === 'countdown' ? 'Countdown' : mode === 'focus' ? 'Focus' : mode === 'short' ? 'Short break' : 'Long break'}</button>)}</div><TimerControls state={state} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} /><button ref={fullscreenTriggerRef} className="fullscreen-launch" onClick={() => openFullscreen('ambient')}><Maximize2 size={15} aria-hidden="true" /> Open fullscreen timer</button></div><div className="today-panel panel"><div className="panel-heading"><div><span className="overline">Today</span><h3>{activeTasks.length} things in motion</h3></div><button className="text-button" onClick={() => setView('tasks')}>View all <ChevronRight size={14} /></button></div><div className="task-list">{state.tasks.slice(0, 5).map((task) => <TaskItem key={task.id} task={task} project={state.projects.find((project) => project.id === task.projectId)} onToggle={toggleTask} onRemove={removeTask} />)}</div><QuickAdd draft={draft} setDraft={setDraft} add={addTask} placeholder="Add a task to your day..." /></div><div className="quote-panel panel"><span className="quote-mark">“</span><p>The quality of your attention is the quality of your life.</p><span className="quote-author">— Seneca</span></div><div className="pulse-panel panel"><div className="panel-heading"><div><span className="overline">Your pulse</span><h3>{focusMinutes} minutes measured</h3></div><span className="pulse-value">{state.xp} <small>XP</small></span></div><div className="bars">{[38, 58, 42, 76, 62, 88, 54].map((height, index) => <i key={index} style={{ height: `${height}%`, opacity: index === 6 ? 1 : .45 }} />)}</div><div className="bar-labels"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Today</span></div></div></section>
+function Overview({ state, activeTasks, focusMinutes, progress, formatTime, setView, startTimer, pauseTimer, resetTimer, setMode, setTimerDuration, openFullscreen, fullscreenTriggerRef, addTask, draft, setDraft, toggleTask, removeTask }: {
+  state: PersistedState; activeTasks: Task[]; focusMinutes: number; progress: number; formatTime: (n: number) => string
+  setView: (view: View) => void; startTimer: () => void; pauseTimer: () => void; resetTimer: () => void
+  setMode: (mode: Mode) => void; setTimerDuration: (mode: TimedMode, minutes: number) => void
+  openFullscreen: (mode: FullscreenMode) => void; fullscreenTriggerRef: React.RefObject<HTMLButtonElement | null>
+  addTask: () => void; draft: string; setDraft: (value: string) => void; toggleTask: (id: Id) => void; removeTask: (id: Id) => void
+}) {
+  const timedMode: TimedMode | undefined = state.mode === 'stopwatch' ? undefined : state.mode
+  return <section className="overview-grid">
+    <div className="timer-panel panel">
+      <div className="panel-heading"><div><span className="overline">Current intention</span><h3>{state.mode === 'focus' ? 'Deep work' : state.mode}</h3></div><span className="session-state">{state.isRunning ? 'In progress' : 'Ready when you are'}</span></div>
+      <div className="timer-orbit" aria-live="polite" aria-label={`${formatTime(state.remaining)} remaining`}><div className="orbit-ring" style={{ '--progress': `${progress * 3.6}deg` } as React.CSSProperties}><div className="timer-inner"><span>{state.mode === 'focus' ? 'Focus' : state.mode}</span><strong>{formatTime(state.remaining)}</strong><small>{progress > 0 ? `${progress}% complete` : 'A fresh start'}</small></div></div></div>
+      <div className="mode-tabs">{(['focus', 'short', 'long', 'stopwatch', 'countdown'] as Mode[]).map((mode) => <button key={mode} className={state.mode === mode ? 'selected' : ''} onClick={() => setMode(mode)} aria-pressed={state.mode === mode}>{mode === 'stopwatch' ? 'Stopwatch' : mode === 'countdown' ? 'Countdown' : mode === 'focus' ? 'Focus' : mode === 'short' ? 'Short break' : 'Long break'}</button>)}</div>
+      {timedMode && <TimerDurationEditor mode={timedMode} seconds={state.timerDurations[timedMode]} disabled={state.isRunning} onChange={(minutes) => setTimerDuration(timedMode, minutes)} />}
+      <TimerControls state={state} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} />
+      <button ref={fullscreenTriggerRef} className="fullscreen-launch" onClick={() => openFullscreen('ambient')}><Maximize2 size={15} aria-hidden="true" /> Open fullscreen timer</button>
+    </div>
+    <div className="today-panel panel"><div className="panel-heading"><div><span className="overline">Today</span><h3>{activeTasks.length} things in motion</h3></div><button className="text-button" onClick={() => setView('tasks')}>View all <ChevronRight size={14} /></button></div><div className="task-list">{state.tasks.slice(0, 5).map((task) => <TaskItem key={task.id} task={task} project={state.projects.find((project) => project.id === task.projectId)} onToggle={toggleTask} onRemove={removeTask} />)}</div><QuickAdd draft={draft} setDraft={setDraft} add={addTask} placeholder="Add a task to your day..." /></div>
+    <div className="quote-panel panel"><span className="quote-mark">“</span><p>The quality of your attention is the quality of your life.</p><span className="quote-author">— Seneca</span></div>
+    <div className="pulse-panel panel"><div className="panel-heading"><div><span className="overline">Your pulse</span><h3>{focusMinutes} minutes measured</h3></div><span className="pulse-value">{state.xp} <small>XP</small></span></div><div className="bars">{[38, 58, 42, 76, 62, 88, 54].map((height, index) => <i key={index} style={{ height: `${height}%`, opacity: index === 6 ? 1 : .45 }} />)}</div><div className="bar-labels"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Today</span></div></div>
+  </section>
+}
+
+function TimerDurationEditor({ mode, seconds, disabled, onChange }: { mode: TimedMode; seconds: number; disabled: boolean; onChange: (minutes: number) => void }) {
+  const label = mode === 'short' ? 'Short break' : mode === 'long' ? 'Long break' : mode === 'countdown' ? 'Countdown' : 'Focus'
+  return <label className="timer-duration-editor">
+    <span>{label} duration</span>
+    <input aria-label={`${label} duration in minutes`} type="number" min="1" max="180" step="1" value={seconds / 60} disabled={disabled} onChange={(event) => {
+      if (event.target.value === '') return
+      const minutes = Number(event.target.value)
+      if (durationMinutesToSeconds(minutes) !== undefined) onChange(minutes)
+    }} />
+    <span>minutes</span>
+  </label>
 }
 
 function TimerControls({ state, startTimer, pauseTimer, resetTimer }: { state: PersistedState; startTimer: () => void; pauseTimer: () => void; resetTimer: () => void }) {
   return <div className="timer-controls"><button className="primary-button timer-button" onClick={state.isRunning ? pauseTimer : startTimer} aria-label={state.isRunning ? 'Pause timer' : 'Begin session'}>{state.isRunning ? <Pause size={17} fill="currentColor" aria-hidden="true" /> : <Play size={17} fill="currentColor" aria-hidden="true" />}{state.isRunning ? 'Pause' : 'Begin session'}</button><button className="icon-button" onClick={resetTimer} aria-label="Reset timer"><RotateCcw size={17} aria-hidden="true" /></button></div>
 }
 
-function FullscreenTimer({ mode, fallback, state, formatTime, setMode, setFullscreenMode, update, startTimer, pauseTimer, resetTimer, closeFullscreen, exitRef }: {
+function FullscreenTimer({ mode, fallback, state, formatTime, setMode, setFullscreenMode, update, startTimer, pauseTimer, resetTimer, setTimerDuration, closeFullscreen, exitRef }: {
   mode: FullscreenMode
   fallback: boolean
   state: PersistedState
@@ -335,11 +390,14 @@ function FullscreenTimer({ mode, fallback, state, formatTime, setMode, setFullsc
   startTimer: () => void
   pauseTimer: () => void
   resetTimer: () => void
+  setTimerDuration: (mode: TimedMode, minutes: number) => void
   closeFullscreen: () => void
   exitRef: React.RefObject<HTMLButtonElement | null>
 }) {
   const [now, setNow] = useState(() => new Date())
-  const progress = state.mode === 'stopwatch' ? 0 : Math.round(((durations[state.mode] - state.remaining) / durations[state.mode]) * 100)
+  const timedMode: TimedMode | undefined = state.mode === 'stopwatch' ? undefined : state.mode
+  const activeDuration = durationFor(state, state.mode)
+  const progress = state.mode === 'stopwatch' ? 0 : Math.round(((activeDuration - state.remaining) / activeDuration) * 100)
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(new Date()), 1000)
@@ -426,6 +484,7 @@ function FullscreenTimer({ mode, fallback, state, formatTime, setMode, setFullsc
         <div className="fullscreen-session-tabs" role="group" aria-label="Timer mode">
           {(['focus', 'short', 'long', 'stopwatch', 'countdown'] as Mode[]).map((timerMode) => <button key={timerMode} onClick={() => setMode(timerMode)} aria-pressed={state.mode === timerMode}>{timerMode === 'short' ? 'Short break' : timerMode === 'long' ? 'Long break' : timerMode === 'stopwatch' ? 'Stopwatch' : timerMode === 'countdown' ? 'Countdown' : 'Focus'}</button>)}
         </div>
+        {timedMode && <TimerDurationEditor mode={timedMode} seconds={state.timerDurations[timedMode]} disabled={state.isRunning} onChange={(minutes) => setTimerDuration(timedMode, minutes)} />}
         <TimerControls state={state} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} />
       </div>
     </footer>
