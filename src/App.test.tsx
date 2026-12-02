@@ -61,4 +61,29 @@ describe('Pendulum foundation', () => {
     fireEvent.keyDown(websiteInput, { key: 'Enter' })
     expect(screen.getByText('example.com')).toBeInTheDocument()
   })
+
+  it('creates and deletes a browser-local account profile', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: /enter your workspace/i }))
+    fireEvent.click(screen.getByRole('button', { name: /settings/i }))
+    fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'Ada Lovelace' } })
+    fireEvent.change(screen.getByLabelText(/email label/i), { target: { value: 'ada@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /create local profile/i }))
+    expect(await screen.findByText('Welcome, Ada Lovelace.')).toBeInTheDocument()
+    expect(screen.getByText(/local profile only/i)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /delete local profile/i }))
+    fireEvent.click(screen.getByRole('button', { name: /confirm delete/i }))
+    expect(screen.getByText('Create your Pendulum profile.')).toBeInTheDocument()
+  })
+
+  it('shows validation feedback for an invalid local profile email', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: /enter your workspace/i }))
+    fireEvent.click(screen.getByRole('button', { name: /settings/i }))
+    fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'Ada' } })
+    fireEvent.change(screen.getByLabelText(/email label/i), { target: { value: 'invalid' } })
+    fireEvent.click(screen.getByRole('button', { name: /create local profile/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/valid email address/i)
+  })
 })

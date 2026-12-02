@@ -15,6 +15,7 @@ Pendulum is a free, local-first productivity workspace for focused work, thought
 - XP and achievement surface with non-punitive progress.
 - Local JSON export/restore and quiet-hours settings.
 - Installable PWA shell with offline app-shell caching; dynamic data remains in browser storage.
+- Optional local profile with display name and unverified email label, stored only in this browser.
 
 ## Honest integration boundaries
 
@@ -24,6 +25,7 @@ Pendulum does not pretend that browser-only code can securely provide cloud sync
 - **Offline installation:** a versioned service worker caches the app shell only; it does not sync data or make a backend available.
 - **Notifications:** optional browser notifications after explicit permission; OS scheduling is not implemented.
 - **Integrations:** cloud collaboration, calendar/music OAuth, remote AI providers, licensed audio, and OS/browser blocking require separate backend, OAuth credentials, licensed assets, extension permissions, or desktop code. UI labels such as “adapter” and “not configured” are intentional and are not claims of connectivity.
+- **Accounts:** the profile in Settings is a local identity convenience only. Secure sign-in, password recovery, account verification, and multi-device identity require a real authentication backend and are not simulated.
 
 ## Development
 
