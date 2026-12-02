@@ -3,7 +3,7 @@ import type { ChangeEvent } from 'react'
 import { motion } from 'framer-motion'
 import {
   Archive, BarChart3, Bell, BookOpen, CalendarDays, Check, ChevronRight, Circle, Clock3, CloudRain,
-  Download, Flame, Goal, LayoutDashboard, ListTodo, Moon, Pause,
+  Download, Flame, Goal, LayoutDashboard, ListTodo, Maximize2, Moon, Pause,
   Play, Plus, RotateCcw, Search, Settings2, Sparkles, Sun, Target, Trash2, Trophy,
   Upload, Users, Volume2, X, Zap,
 } from 'lucide-react'
@@ -21,6 +21,7 @@ import type { LocalAccount } from './lib/local-account'
 
 type Theme = 'dark' | 'light'
 type Mode = 'focus' | 'short' | 'long' | 'stopwatch' | 'countdown'
+type FullscreenMode = 'flip' | 'ambient' | 'focus'
 type View = 'home' | 'tasks' | 'planner' | 'calendar' | 'goals' | 'habits' | 'analytics' | 'study' | 'notes' | 'ambient' | 'ai' | 'ecosystem' | 'settings'
 type Id = string
 
@@ -43,6 +44,12 @@ type PersistedState = {
 }
 
 const durations: Record<Mode, number> = { focus: 25 * 60, short: 5 * 60, long: 15 * 60, countdown: 10 * 60, stopwatch: 0 }
+const ambientPresets = [
+  { id: 'rain', label: 'Rainy window', color: '#4d79a5', icon: CloudRain },
+  { id: 'forest', label: 'Deep forest', color: '#3e806d', icon: Sparkles },
+  { id: 'cafe', label: 'Quiet café', color: '#ad735d', icon: Volume2 },
+  { id: 'night', label: 'Night sky', color: '#3c3b85', icon: Moon },
+] as const
 const uid = () => crypto.randomUUID()
 const today = () => localDateKey()
 const formatTime = (seconds: number) => {
@@ -74,11 +81,17 @@ function App() {
   const [storageBackend, setStorageBackend] = useState('memory')
   const [view, setView] = useState<View>('home')
   const [showLanding, setShowLanding] = useState(true)
+  const [fullscreenMode, setFullscreenMode] = useState<FullscreenMode | null>(null)
+  const [fullscreenFallback, setFullscreenFallback] = useState(false)
   const [query, setQuery] = useState('')
   const [draft, setDraft] = useState('')
   const [selectedNote, setSelectedNote] = useState<Id | null>(null)
   const [toast, setToast] = useState('')
   const importRef = useRef<HTMLInputElement>(null)
+  const shellRef = useRef<HTMLDivElement>(null)
+  const fullscreenExitRef = useRef<HTMLButtonElement>(null)
+  const fullscreenTriggerRef = useRef<HTMLButtonElement>(null)
+  const [audioEngine] = useState(() => new AmbientAudioEngine())
   const accountEditedDuringHydration = useRef<LocalAccount | null | undefined>(undefined)
 
   useEffect(() => {
@@ -107,7 +120,7 @@ function App() {
     const interval = window.setInterval(() => {
       setState((current) => {
         const now = Date.now()
-        const remaining = current.mode === 'stopwatch' ? Math.floor((now - (current.timerEndsAt ?? now)) / 1000) * -1 : Math.ceil(((current.timerEndsAt ?? now) - now) / 1000)
+        const remaining = current.mode === 'stopwatch' ? Math.max(0, Math.floor((now - (current.timerEndsAt ?? now)) / 1000)) : Math.ceil(((current.timerEndsAt ?? now) - now) / 1000)
         if (current.mode !== 'stopwatch' && remaining <= 0) {
           const startedAt = new Date((current.timerEndsAt ?? now) - durations[current.mode] * 1000).toISOString()
           const endedAt = new Date().toISOString()
@@ -120,6 +133,44 @@ function App() {
     }, 500)
     return () => window.clearInterval(interval)
   }, [state.isRunning, state.mode])
+  useEffect(() => {
+    if (state.soundOn) audioEngine.start(state.ambient, state.volume)
+    else audioEngine.stop()
+    audioEngine.setVolume(state.volume)
+  }, [audioEngine, state.ambient, state.soundOn, state.volume])
+  useEffect(() => () => audioEngine.dispose(), [audioEngine])
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      if (fullscreenMode && document.fullscreenElement !== shellRef.current) {
+        setFullscreenMode(null)
+        setFullscreenFallback(false)
+      }
+    }
+    document.addEventListener('fullscreenchange', handleFullscreenChange)
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  }, [fullscreenMode])
+  useEffect(() => {
+    if (!fullscreenMode) return
+    fullscreenExitRef.current?.focus()
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setFullscreenMode(null)
+        setFullscreenFallback(false)
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => setToast('Press Escape to leave browser full screen'))
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [fullscreenMode])
+  useEffect(() => {
+    if (!fullscreenMode) return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.body.style.overflow = previousOverflow }
+  }, [fullscreenMode])
+  useEffect(() => {
+    if (!fullscreenMode) fullscreenTriggerRef.current?.focus()
+  }, [fullscreenMode])
   useEffect(() => { if (!toast) return; const timeout = window.setTimeout(() => setToast(''), 2600); return () => window.clearTimeout(timeout) }, [toast])
 
   const activeTasks = state.tasks.filter((task) => !task.done)
@@ -135,7 +186,8 @@ function App() {
   const addToast = (message: string) => setToast(message)
   const startTimer = () => {
     const seconds = state.mode === 'stopwatch' ? 0 : state.remaining || durations[state.mode]
-    update({ isRunning: true, timerEndsAt: Date.now() + seconds * 1000 })
+    const timerEndsAt = state.mode === 'stopwatch' ? Date.now() - state.remaining * 1000 : Date.now() + seconds * 1000
+    update({ isRunning: true, timerEndsAt })
   }
   const pauseTimer = () => {
     const remaining = state.mode === 'stopwatch' ? state.remaining : Math.max(0, Math.ceil(((state.timerEndsAt ?? Date.now()) - Date.now()) / 1000))
@@ -143,6 +195,27 @@ function App() {
   }
   const resetTimer = () => update({ isRunning: false, timerEndsAt: undefined, remaining: durations[state.mode] })
   const setMode = (mode: Mode) => update({ mode, isRunning: false, timerEndsAt: undefined, remaining: durations[mode] })
+  const openFullscreen = (mode: FullscreenMode) => {
+    setFullscreenMode(mode)
+    setFullscreenFallback(false)
+    const shell = shellRef.current
+    if (!shell?.requestFullscreen) {
+      setFullscreenFallback(true)
+      return
+    }
+    try {
+      void shell.requestFullscreen().catch(() => setFullscreenFallback(true))
+    } catch {
+      setFullscreenFallback(true)
+    }
+  }
+  const closeFullscreen = () => {
+    setFullscreenMode(null)
+    setFullscreenFallback(false)
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => addToast('Press Escape to leave browser full screen'))
+    }
+  }
   const addTask = (title = draft) => {
     if (!title.trim()) return
     update({ tasks: [...state.tasks, { id: uid(), title: title.trim(), projectId: state.projects[0]?.id ?? 'personal', done: false, priority: 'medium', minutes: 25 }] })
@@ -192,7 +265,7 @@ function App() {
   ]
 
   return (
-    <div className={`app-shell ${state.theme}`} style={{ '--accent': state.accent } as React.CSSProperties}>
+    <div ref={shellRef} className={`app-shell ${state.theme}`} style={{ '--accent': state.accent } as React.CSSProperties}>
       <aside className="sidebar" aria-label="Workspace navigation">
         <div className="brand"><span className="brand-mark">◒</span> pendulum</div>
         <div className="sidebar-label">Workspace</div>
@@ -203,7 +276,7 @@ function App() {
       </aside>
       <main className="workspace" id="main-content">
         <header className="workspace-header"><div><span className="crumb">{formatLocalDate(renderDate, { weekday: 'long', month: 'long', day: 'numeric' })}</span><h2>{headings[view]}</h2></div><div className="header-actions"><div className="global-search"><Search size={14} aria-hidden="true" /><input aria-label="Search your workspace" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search your workspace" /></div><button className="icon-button" onClick={() => setShowLanding(true)} aria-label="Back to landing"><X size={18} aria-hidden="true" /></button></div></header>
-        {view === 'home' && <Overview state={state} activeTasks={activeTasks} focusMinutes={focusMinutes} progress={progress} formatTime={formatTime} setView={setView} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} setMode={setMode} addTask={addTask} draft={draft} setDraft={setDraft} toggleTask={toggleTask} removeTask={removeTask} />}
+        {view === 'home' && <Overview state={state} activeTasks={activeTasks} focusMinutes={focusMinutes} progress={progress} formatTime={formatTime} setView={setView} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} setMode={setMode} openFullscreen={openFullscreen} fullscreenTriggerRef={fullscreenTriggerRef} addTask={addTask} draft={draft} setDraft={setDraft} toggleTask={toggleTask} removeTask={removeTask} />}
         {view === 'tasks' && <Tasks state={state} draft={draft} setDraft={setDraft} addTask={addTask} toggleTask={toggleTask} removeTask={removeTask} query={query} />}
         {view === 'planner' && <Planner state={state} draft={draft} setDraft={setDraft} addTask={addTask} addEvent={addEvent} />}
         {view === 'calendar' && <Calendar state={state} startDate={renderDate} />}
@@ -219,6 +292,20 @@ function App() {
         <input ref={importRef} className="hidden-input" type="file" accept="application/json" onChange={importData} />
         {toast && <div className="toast"><Check size={15} />{toast}</div>}
       </main>
+      {fullscreenMode && <FullscreenTimer
+        mode={fullscreenMode}
+        fallback={fullscreenFallback}
+        state={state}
+        formatTime={formatTime}
+        setMode={setMode}
+        setFullscreenMode={setFullscreenMode}
+        update={update}
+        startTimer={startTimer}
+        pauseTimer={pauseTimer}
+        resetTimer={resetTimer}
+        closeFullscreen={closeFullscreen}
+        exitRef={fullscreenExitRef}
+      />}
     </div>
   )
 }
@@ -229,12 +316,120 @@ function Landing({ state, progress, formatTime, enter }: { state: PersistedState
   return <main className="landing"><div className="orb orb-one" /><div className="orb orb-two" /><nav className="landing-nav"><div className="brand"><span className="brand-mark">◒</span> pendulum</div><div className="nav-links"><a href="#philosophy">Why Pendulum</a><a href="#features">Features</a><button className="ghost-button" onClick={enter}>Open workspace <ChevronRight size={16} /></button></div></nav><section className="hero"><div className="hero-copy"><motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="eyebrow"><Sparkles size={14} /> A calmer way to get things done</motion.div><motion.h1 initial={{ opacity: 0, y: 28 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: .08 }}>Make time<br /><em>meaningful.</em></motion.h1><motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: .18 }}>Focus, planning, learning, and reflection in one beautifully quiet workspace. Free forever, local-first, and made for your best hours.</motion.p><div className="hero-actions"><button className="primary-button" onClick={enter}>Enter your workspace <ChevronRight size={17} /></button><span className="microcopy">No account required · Your data stays yours</span></div></div><motion.div className="hero-card-wrap" initial={{ opacity: 0, scale: .92, rotate: 2 }} animate={{ opacity: 1, scale: 1, rotate: 0 }} transition={{ delay: .2, duration: .8 }}><div className="hero-card-glow" /><div className="hero-card"><div className="mini-top"><span>Today · local workspace</span><span className="live-dot">● Ready</span></div><div className="mini-time">{formatTime(state.remaining)}</div><div className="mini-task"><span className="mini-check"><Check size={12} /></span><span>Make space for the important</span><span>↗</span></div><div className="mini-progress"><span style={{ width: `${Math.max(progress, 8)}%` }} /></div><div className="mini-bottom"><span>Focus session</span><button onClick={enter}><Play size={13} fill="currentColor" /> Start</button></div></div></motion.div></section><section className="signal-row" id="philosophy"><span>FOCUS</span><span>PLAN</span><span>ORGANISE</span><span>LEARN</span><span>IMPROVE</span></section><section className="feature-strip" id="features"><div><Clock3 size={20} /><strong>One gentle rhythm</strong><p>A reliable timer, planning surface, and reflection loop.</p></div><div><BookOpen size={20} /><strong>More than a timer</strong><p>Habits, notes, goals, study cards, and real progress signals.</p></div><div><Zap size={20} /><strong>Private by default</strong><p>Your workspace starts offline and stays yours until you choose otherwise.</p></div></section><footer className="landing-footer"><span>pendulum / all in one timer</span><span>Built for attention, not addiction.</span></footer></main>
 }
 
-function Overview({ state, activeTasks, focusMinutes, progress, formatTime, setView, startTimer, pauseTimer, resetTimer, setMode, addTask, draft, setDraft, toggleTask, removeTask }: { state: PersistedState; activeTasks: Task[]; focusMinutes: number; progress: number; formatTime: (n: number) => string; setView: (view: View) => void; startTimer: () => void; pauseTimer: () => void; resetTimer: () => void; setMode: (mode: Mode) => void; addTask: () => void; draft: string; setDraft: (value: string) => void; toggleTask: (id: Id) => void; removeTask: (id: Id) => void }) {
-  return <section className="overview-grid"><div className="timer-panel panel"><div className="panel-heading"><div><span className="overline">Current intention</span><h3>{state.mode === 'focus' ? 'Deep work' : state.mode}</h3></div><span className="session-state">{state.isRunning ? 'In progress' : 'Ready when you are'}</span></div><div className="timer-orbit" aria-live="polite" aria-label={`${formatTime(state.remaining)} remaining`}><div className="orbit-ring" style={{ '--progress': `${progress * 3.6}deg` } as React.CSSProperties}><div className="timer-inner"><span>{state.mode === 'focus' ? 'Focus' : state.mode}</span><strong>{formatTime(state.remaining)}</strong><small>{progress > 0 ? `${progress}% complete` : 'A fresh start'}</small></div></div></div><div className="mode-tabs">{(['focus', 'short', 'long', 'stopwatch', 'countdown'] as Mode[]).map((mode) => <button key={mode} className={state.mode === mode ? 'selected' : ''} onClick={() => setMode(mode)} aria-pressed={state.mode === mode}>{mode === 'stopwatch' ? 'Stopwatch' : mode === 'countdown' ? 'Countdown' : mode === 'focus' ? 'Focus' : mode === 'short' ? 'Short break' : 'Long break'}</button>)}</div><TimerControls state={state} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} /></div><div className="today-panel panel"><div className="panel-heading"><div><span className="overline">Today</span><h3>{activeTasks.length} things in motion</h3></div><button className="text-button" onClick={() => setView('tasks')}>View all <ChevronRight size={14} /></button></div><div className="task-list">{state.tasks.slice(0, 5).map((task) => <TaskItem key={task.id} task={task} project={state.projects.find((project) => project.id === task.projectId)} onToggle={toggleTask} onRemove={removeTask} />)}</div><QuickAdd draft={draft} setDraft={setDraft} add={addTask} placeholder="Add a task to your day..." /></div><div className="quote-panel panel"><span className="quote-mark">“</span><p>The quality of your attention is the quality of your life.</p><span className="quote-author">— Seneca</span></div><div className="pulse-panel panel"><div className="panel-heading"><div><span className="overline">Your pulse</span><h3>{focusMinutes} minutes measured</h3></div><span className="pulse-value">{state.xp} <small>XP</small></span></div><div className="bars">{[38, 58, 42, 76, 62, 88, 54].map((height, index) => <i key={index} style={{ height: `${height}%`, opacity: index === 6 ? 1 : .45 }} />)}</div><div className="bar-labels"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Today</span></div></div></section>
+function Overview({ state, activeTasks, focusMinutes, progress, formatTime, setView, startTimer, pauseTimer, resetTimer, setMode, openFullscreen, fullscreenTriggerRef, addTask, draft, setDraft, toggleTask, removeTask }: { state: PersistedState; activeTasks: Task[]; focusMinutes: number; progress: number; formatTime: (n: number) => string; setView: (view: View) => void; startTimer: () => void; pauseTimer: () => void; resetTimer: () => void; setMode: (mode: Mode) => void; openFullscreen: (mode: FullscreenMode) => void; fullscreenTriggerRef: React.RefObject<HTMLButtonElement | null>; addTask: () => void; draft: string; setDraft: (value: string) => void; toggleTask: (id: Id) => void; removeTask: (id: Id) => void }) {
+  return <section className="overview-grid"><div className="timer-panel panel"><div className="panel-heading"><div><span className="overline">Current intention</span><h3>{state.mode === 'focus' ? 'Deep work' : state.mode}</h3></div><span className="session-state">{state.isRunning ? 'In progress' : 'Ready when you are'}</span></div><div className="timer-orbit" aria-live="polite" aria-label={`${formatTime(state.remaining)} remaining`}><div className="orbit-ring" style={{ '--progress': `${progress * 3.6}deg` } as React.CSSProperties}><div className="timer-inner"><span>{state.mode === 'focus' ? 'Focus' : state.mode}</span><strong>{formatTime(state.remaining)}</strong><small>{progress > 0 ? `${progress}% complete` : 'A fresh start'}</small></div></div></div><div className="mode-tabs">{(['focus', 'short', 'long', 'stopwatch', 'countdown'] as Mode[]).map((mode) => <button key={mode} className={state.mode === mode ? 'selected' : ''} onClick={() => setMode(mode)} aria-pressed={state.mode === mode}>{mode === 'stopwatch' ? 'Stopwatch' : mode === 'countdown' ? 'Countdown' : mode === 'focus' ? 'Focus' : mode === 'short' ? 'Short break' : 'Long break'}</button>)}</div><TimerControls state={state} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} /><button ref={fullscreenTriggerRef} className="fullscreen-launch" onClick={() => openFullscreen('ambient')}><Maximize2 size={15} aria-hidden="true" /> Open fullscreen timer</button></div><div className="today-panel panel"><div className="panel-heading"><div><span className="overline">Today</span><h3>{activeTasks.length} things in motion</h3></div><button className="text-button" onClick={() => setView('tasks')}>View all <ChevronRight size={14} /></button></div><div className="task-list">{state.tasks.slice(0, 5).map((task) => <TaskItem key={task.id} task={task} project={state.projects.find((project) => project.id === task.projectId)} onToggle={toggleTask} onRemove={removeTask} />)}</div><QuickAdd draft={draft} setDraft={setDraft} add={addTask} placeholder="Add a task to your day..." /></div><div className="quote-panel panel"><span className="quote-mark">“</span><p>The quality of your attention is the quality of your life.</p><span className="quote-author">— Seneca</span></div><div className="pulse-panel panel"><div className="panel-heading"><div><span className="overline">Your pulse</span><h3>{focusMinutes} minutes measured</h3></div><span className="pulse-value">{state.xp} <small>XP</small></span></div><div className="bars">{[38, 58, 42, 76, 62, 88, 54].map((height, index) => <i key={index} style={{ height: `${height}%`, opacity: index === 6 ? 1 : .45 }} />)}</div><div className="bar-labels"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Today</span></div></div></section>
 }
 
 function TimerControls({ state, startTimer, pauseTimer, resetTimer }: { state: PersistedState; startTimer: () => void; pauseTimer: () => void; resetTimer: () => void }) {
   return <div className="timer-controls"><button className="primary-button timer-button" onClick={state.isRunning ? pauseTimer : startTimer} aria-label={state.isRunning ? 'Pause timer' : 'Begin session'}>{state.isRunning ? <Pause size={17} fill="currentColor" aria-hidden="true" /> : <Play size={17} fill="currentColor" aria-hidden="true" />}{state.isRunning ? 'Pause' : 'Begin session'}</button><button className="icon-button" onClick={resetTimer} aria-label="Reset timer"><RotateCcw size={17} aria-hidden="true" /></button></div>
+}
+
+function FullscreenTimer({ mode, fallback, state, formatTime, setMode, setFullscreenMode, update, startTimer, pauseTimer, resetTimer, closeFullscreen, exitRef }: {
+  mode: FullscreenMode
+  fallback: boolean
+  state: PersistedState
+  formatTime: (seconds: number) => string
+  setMode: (mode: Mode) => void
+  setFullscreenMode: (mode: FullscreenMode) => void
+  update: (patch: Partial<PersistedState>) => void
+  startTimer: () => void
+  pauseTimer: () => void
+  resetTimer: () => void
+  closeFullscreen: () => void
+  exitRef: React.RefObject<HTMLButtonElement | null>
+}) {
+  const [now, setNow] = useState(() => new Date())
+  const progress = state.mode === 'stopwatch' ? 0 : Math.round(((durations[state.mode] - state.remaining) / durations[state.mode]) * 100)
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(new Date()), 1000)
+    return () => window.clearInterval(interval)
+  }, [])
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Tab') return
+    const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')
+    const first = controls[0]
+    const last = controls[controls.length - 1]
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault()
+      last?.focus()
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault()
+      first?.focus()
+    }
+  }
+
+  const timerLabel = state.mode === 'stopwatch' ? `${state.remaining} seconds elapsed` : `${formatTime(state.remaining)} remaining`
+  const displayModes: { id: FullscreenMode; label: string }[] = [
+    { id: 'flip', label: 'Flip clock' },
+    { id: 'ambient', label: 'Ambient scene' },
+    { id: 'focus', label: 'Focus mode' },
+  ]
+
+  return <section
+    className={`fullscreen-timer scene-${state.ambient} fullscreen-${mode}`}
+    role="dialog"
+    aria-modal="true"
+    aria-label="Fullscreen timer"
+    onKeyDown={handleKeyDown}
+  >
+    <header className="fullscreen-header">
+      <div className="brand"><span className="brand-mark" aria-hidden="true">◒</span> pendulum</div>
+      <div className="fullscreen-display-tabs" role="group" aria-label="Fullscreen display mode">
+        {displayModes.map((item) => <button key={item.id} onClick={() => setFullscreenMode(item.id)} aria-pressed={mode === item.id}>{item.label}</button>)}
+      </div>
+      {fallback && <span className="fullscreen-fallback" role="status">Windowed mode · press Escape to exit</span>}
+      <button ref={exitRef} className="fullscreen-exit" onClick={closeFullscreen} aria-label="Exit fullscreen timer (Escape)"><X size={18} aria-hidden="true" /><span>Exit</span></button>
+    </header>
+
+    <main className={`fullscreen-main ${mode}`}>
+      {mode === 'flip' && <div className="flip-clock-face">
+        <span className="fullscreen-overline">{state.mode === 'focus' ? 'A moment for deep work' : state.mode}</span>
+        <time className="flip-clock" role="timer" aria-label={timerLabel}>
+          <span className="flip-unit"><strong>{formatTime(state.remaining).split(':')[0]}</strong><small>minutes</small></span>
+          <span className="flip-separator" aria-hidden="true">:</span>
+          <span className="flip-unit"><strong>{formatTime(state.remaining).split(':')[1]}</strong><small>seconds</small></span>
+        </time>
+        <p>{state.isRunning ? 'Stay with the moment.' : 'Ready when you are.'}</p>
+      </div>}
+      {mode === 'focus' && <div className="focus-face">
+        <span className="fullscreen-overline">{state.mode === 'focus' ? 'Current intention' : state.mode}</span>
+        <h1>{state.mode === 'focus' ? 'Deep work' : state.mode === 'stopwatch' ? 'Open-ended focus' : 'A thoughtful pause'}</h1>
+        <time className="focus-time" role="timer" aria-label={timerLabel}>{formatTime(state.remaining)}</time>
+        <p>{state.isRunning ? 'One thing at a time.' : 'Let the next thing be enough.'}</p>
+      </div>}
+      {mode === 'ambient' && <div className="ambient-face">
+        <span className="fullscreen-overline">A little space to focus</span>
+        <h1>{ambientPresets.find((preset) => preset.id === state.ambient)?.label}</h1>
+        <time className="ambient-local-clock" aria-label="Local time">{formatLocalTime(now, { hour: '2-digit', minute: '2-digit' })}</time>
+      </div>}
+    </main>
+
+    {mode === 'ambient' && <aside className="fullscreen-timer-card" aria-label="Current timer">
+      <span className="fullscreen-overline">{state.isRunning ? 'Session in progress' : 'Ready when you are'}</span>
+      <strong>{state.mode === 'focus' ? 'Deep work' : state.mode === 'stopwatch' ? 'Open-ended focus' : state.mode}</strong>
+      <time role="timer" aria-label={timerLabel}>{formatTime(state.remaining)}</time>
+      <div className="fullscreen-progress" aria-label={`${progress}% complete`}><span style={{ width: `${progress}%` }} /></div>
+    </aside>}
+
+    <footer className="fullscreen-footer">
+      {mode === 'ambient' && <div className="fullscreen-ambient-controls">
+        <div className="fullscreen-presets" role="group" aria-label="Ambient scene">
+          {ambientPresets.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => update({ ambient: id })} aria-label={`Use ${label} scene`} aria-pressed={state.ambient === id}><Icon size={16} aria-hidden="true" /><span>{label}</span></button>)}
+        </div>
+        <button className={`fullscreen-sound ${state.soundOn ? 'selected' : ''}`} onClick={() => update({ soundOn: !state.soundOn })} aria-pressed={state.soundOn} aria-label={state.soundOn ? 'Turn ambient sound off' : 'Turn ambient sound on'}><Volume2 size={16} aria-hidden="true" /><span>{state.soundOn ? 'Sound on' : 'Sound off'}</span></button>
+        <label className="sr-only" htmlFor="fullscreen-volume">Ambient volume</label>
+        <input id="fullscreen-volume" className="fullscreen-volume" type="range" min="0" max="100" value={state.volume} onChange={(event) => update({ volume: Number(event.target.value) })} />
+      </div>}
+      <div className="fullscreen-timer-controls">
+        <div className="fullscreen-session-tabs" role="group" aria-label="Timer mode">
+          {(['focus', 'short', 'long', 'stopwatch', 'countdown'] as Mode[]).map((timerMode) => <button key={timerMode} onClick={() => setMode(timerMode)} aria-pressed={state.mode === timerMode}>{timerMode === 'short' ? 'Short break' : timerMode === 'long' ? 'Long break' : timerMode === 'stopwatch' ? 'Stopwatch' : timerMode === 'countdown' ? 'Countdown' : 'Focus'}</button>)}
+        </div>
+        <TimerControls state={state} startTimer={startTimer} pauseTimer={pauseTimer} resetTimer={resetTimer} />
+      </div>
+    </footer>
+  </section>
 }
 function QuickAdd({ draft, setDraft, add, placeholder }: { draft: string; setDraft: (value: string) => void; add: () => void; placeholder: string }) { return <div className="quick-add"><input aria-label={placeholder} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && add()} placeholder={placeholder} /><button onClick={add} aria-label={`Add ${placeholder.toLowerCase()}`}><Plus size={17} aria-hidden="true" /></button></div> }
 function TaskItem({ task, project, onToggle, onRemove }: { task: Task; project?: Project; onToggle: (id: Id) => void; onRemove: (id: Id) => void }) { return <div className={`task-item ${task.done ? 'done' : ''}`}><button className="task-check" onClick={() => onToggle(task.id)} aria-label={task.done ? 'Mark task incomplete' : 'Complete task'}>{task.done ? <Check size={14} /> : <Circle size={14} />}</button><span className="task-title">{task.title}</span><span className={`priority ${task.priority}`}>{task.priority}</span><span className="task-project"><i style={{ background: project?.color }} />{project?.name}</span><button className="remove-task" onClick={() => onRemove(task.id)} aria-label="Delete task"><Trash2 size={14} /></button></div> }
@@ -257,15 +452,7 @@ function Study({ state, update }: { state: PersistedState; update: (patch: Parti
 const dueCardsCount = (cards: StudyCard[]) => cards.filter((card) => card.due <= today()).length
 function Notes({ state, currentNote, selectedNote, setSelectedNote, addNote, updateNote, query }: { state: PersistedState; currentNote?: Note; selectedNote: Id | null; setSelectedNote: (id: Id) => void; addNote: () => void; updateNote: (patch: Partial<Note>) => void; query: string }) { return <section className="notes-layout panel"><aside className="notes-list"><div className="panel-heading"><h3>Notes</h3><button className="icon-button" onClick={addNote} aria-label="Add note"><Plus size={15} aria-hidden="true" /></button></div>{state.notes.filter((note) => note.title.toLowerCase().includes(query.toLowerCase())).map((note) => <button className={`note-row ${selectedNote === note.id ? 'selected' : ''}`} key={note.id} onClick={() => setSelectedNote(note.id)} aria-current={selectedNote === note.id ? 'page' : undefined}><strong>{note.title}</strong><small>{formatLocalDate(new Date(note.updatedAt))}</small></button>)}</aside><div className="note-editor">{currentNote ? <><label className="sr-only" htmlFor="note-title">Note title</label><input id="note-title" className="note-title-input" value={currentNote.title} onChange={(event) => updateNote({ title: event.target.value })} /><label className="sr-only" htmlFor="note-body">Note body</label><textarea id="note-body" value={currentNote.body} onChange={(event) => updateNote({ body: event.target.value })} placeholder="Start writing..." /><div className="note-footer"><span>{currentNote.body.split(/\s+/).filter(Boolean).length} words · autosaved locally</span><button className="text-button" onClick={() => updateNote({ pinned: !currentNote.pinned })}>{currentNote.pinned ? 'Unpin' : 'Pin note'}</button></div></> : <div className="empty-state">Create a note to start thinking.</div>}</div></section> }
 function Ambient({ state, update, now }: { state: PersistedState; update: (patch: Partial<PersistedState>) => void; now: Date }) {
-  const presets = [{ id: 'rain', label: 'Rainy window', color: '#4d79a5', icon: CloudRain }, { id: 'forest', label: 'Deep forest', color: '#3e806d', icon: Sparkles }, { id: 'cafe', label: 'Quiet café', color: '#ad735d', icon: Volume2 }, { id: 'night', label: 'Night sky', color: '#3c3b85', icon: Moon }] as const
-  const [engine] = useState(() => new AmbientAudioEngine())
-  useEffect(() => () => engine.dispose(), [engine])
-  useEffect(() => {
-    if (state.soundOn) engine.start(state.ambient, state.volume)
-    else engine.stop()
-    engine.setVolume(state.volume)
-  }, [engine, state.ambient, state.soundOn, state.volume])
-  return <section className="ambient-view"><div className="ambient-stage panel" style={{ background: `radial-gradient(circle at 70% 20%, ${presets.find((item) => item.id === state.ambient)?.color}, transparent 45%), #11111d` }}><div><span className="overline">Ambient workspace</span><h3>Let the room become quieter.</h3><p>Generated locally with Web Audio API. No music service or licensed track is connected.</p></div><div className="ambient-clock" aria-label="Local time">{formatLocalTime(now, { hour: '2-digit', minute: '2-digit' })}</div></div><div className="ambient-controls panel"><div className="preset-grid">{presets.map(({ id, label, color, icon: Icon }) => <button className={state.ambient === id ? 'selected' : ''} key={id} onClick={() => update({ ambient: id })} aria-pressed={state.ambient === id} style={{ '--preset': color } as React.CSSProperties}><Icon size={17} aria-hidden="true" /><span>{label}</span></button>)}</div><div className="volume-row"><button className={`sound-toggle ${state.soundOn ? 'selected' : ''}`} onClick={() => update({ soundOn: !state.soundOn })} aria-pressed={state.soundOn}><Volume2 size={16} aria-hidden="true" /> {state.soundOn ? 'Sound on' : 'Sound off'}</button><label className="sr-only" htmlFor="ambient-volume">Ambient volume</label><input id="ambient-volume" type="range" min="0" max="100" value={state.volume} onChange={(event) => update({ volume: Number(event.target.value) })} /><span>{state.volume}%</span></div></div></section>
+  return <section className="ambient-view"><div className="ambient-stage panel" style={{ background: `radial-gradient(circle at 70% 20%, ${ambientPresets.find((item) => item.id === state.ambient)?.color}, transparent 45%), #11111d` }}><div><span className="overline">Ambient workspace</span><h3>Let the room become quieter.</h3><p>Generated locally with Web Audio API. No music service or licensed track is connected.</p></div><div className="ambient-clock" aria-label="Local time">{formatLocalTime(now, { hour: '2-digit', minute: '2-digit' })}</div></div><div className="ambient-controls panel"><div className="preset-grid">{ambientPresets.map(({ id, label, color, icon: Icon }) => <button className={state.ambient === id ? 'selected' : ''} key={id} onClick={() => update({ ambient: id })} aria-pressed={state.ambient === id} style={{ '--preset': color } as React.CSSProperties}><Icon size={17} aria-hidden="true" /><span>{label}</span></button>)}</div><div className="volume-row"><button className={`sound-toggle ${state.soundOn ? 'selected' : ''}`} onClick={() => update({ soundOn: !state.soundOn })} aria-pressed={state.soundOn}><Volume2 size={16} aria-hidden="true" /> {state.soundOn ? 'Sound on' : 'Sound off'}</button><label className="sr-only" htmlFor="ambient-volume">Ambient volume</label><input id="ambient-volume" type="range" min="0" max="100" value={state.volume} onChange={(event) => update({ volume: Number(event.target.value) })} /><span>{state.volume}%</span></div></div></section>
 }
 function Assistant({ state, addTask, update }: { state: PersistedState; addTask: (title: string) => void; update: (patch: Partial<PersistedState>) => void }) {
   const [prompt, setPrompt] = useState('')
